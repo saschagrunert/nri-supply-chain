@@ -26,7 +26,7 @@ dependencies:
         match: ^appVersion
 
   - name: helm
-    version: 4.3.1
+    version: 4.3.3
     refPaths:
       - path: Makefile
         match: ^HELM_VERSION
@@ -46,7 +46,7 @@ dependencies:
         match: "FROM gcr.io/distroless/static-"
 
   - name: golang
-    version: 1.27.4
+    version: 1.27.5
     refPaths:
       - path: Dockerfile
         match: "FROM golang:"
@@ -54,7 +54,7 @@ dependencies:
         match: "^go "
 
   - name: golangci-lint
-    version: 2.15.0
+    version: 2.16.0
     refPaths:
       - path: Makefile
         match: ^GOLANGCI_LINT_VERSION
@@ -62,7 +62,7 @@ dependencies:
         match: "version: v2\\."
 
   - name: trivy
-    version: 0.76.0
+    version: 0.77.0
     refPaths:
       - path: .github/workflows/ci.yml
         match: "version: v0\\."
@@ -70,7 +70,7 @@ dependencies:
         match: "version: v0\\."
 
   - name: syft
-    version: 1.54.1
+    version: 1.57.2
     refPaths:
       - path: .github/workflows/ci.yml
         match: syft-version
@@ -78,7 +78,7 @@ dependencies:
         match: syft-version
 
   - name: goreleaser
-    version: 2.18.3
+    version: 2.20.5
     refPaths:
       - path: Makefile
         match: ^GORELEASER_VERSION
@@ -88,19 +88,19 @@ dependencies:
         match: 'version: "v2\.'
 
   - name: zeitgeist
-    version: 0.8.0
+    version: 0.11.0
     refPaths:
       - path: Makefile
         match: ^ZEITGEIST_VERSION
 
   - name: shfmt
-    version: 3.14.1
+    version: 3.15.0
     refPaths:
       - path: Makefile
         match: ^SHFMT_VERSION
 
   - name: shellcheck
-    version: v0.11.0
+    version: v0.12.0
     refPaths:
       - path: Makefile
         match: ^SHELLCHECK_VERSION
@@ -118,7 +118,7 @@ dependencies:
         match: ^MDTOC_VERSION
 
   - name: cosign
-    version: 3.1.3
+    version: 3.1.6
     refPaths:
       - path: Makefile
         match: ^COSIGN_VERSION
@@ -130,31 +130,31 @@ dependencies:
         match: ^CRANE_VERSION
 
   - name: govulncheck
-    version: v1.9.0
+    version: v1.10.0
     refPaths:
       - path: Makefile
         match: ^GOVULNCHECK_VERSION
 
   - name: prettier
-    version: 3.9.10
+    version: 3.10.2
     refPaths:
       - path: Makefile
         match: ^PRETTIER_VERSION
 
   - name: markdownlint-cli2
-    version: 0.23.3
+    version: 0.24.2
     refPaths:
       - path: Makefile
         match: ^MARKDOWNLINT_VERSION
 
   - name: dashboard-linter
-    version: 0.3.0
+    version: 0.5.2
     refPaths:
       - path: Makefile
         match: ^DASHBOARD_LINTER_VERSION
 
   - name: crds-catalog
-    version: 501527ab9c40c827144c8f45945b25a023e344ce
+    version: e77573f8bd91a04b640a8547b5815a326a1de875
     refPaths:
       - path: hack/verify-manifests.sh
         match: ^CRDS_CATALOG_COMMIT=

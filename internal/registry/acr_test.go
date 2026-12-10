@@ -200,9 +200,12 @@ func TestExchangeACRTokenDoesNotFollowRedirects(t *testing.T) {
 			}
 
 			//nolint:gosec // test helper encoding a mock response
-			_ = json.NewEncoder(responseWriter).Encode(
+			err := json.NewEncoder(responseWriter).Encode(
 				refreshTokenResponse{RefreshToken: "redirected-refresh-token"},
 			)
+			if err != nil {
+				t.Errorf("encode: %v", err)
+			}
 		},
 	))
 	t.Cleanup(target.Close)
@@ -275,7 +278,10 @@ func TestExchangeACRTokenContextCancelled(t *testing.T) {
 			resp := refreshTokenResponse{RefreshToken: "token"}
 
 			//nolint:gosec // test helper encoding a mock response
-			_ = json.NewEncoder(responseWriter).Encode(resp)
+			err := json.NewEncoder(responseWriter).Encode(resp)
+			if err != nil {
+				t.Errorf("encode: %v", err)
+			}
 		},
 	))
 
