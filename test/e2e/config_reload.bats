@@ -118,6 +118,7 @@ teardown_file() {
 	stop_plugin
 
 	"$BINARY" \
+		--nri-socket "$NRI_SOCKET" \
 		--log-level debug \
 		>"$PLUGIN_LOG" 2>&1 &
 	echo $! >"$PLUGIN_PID_FILE"

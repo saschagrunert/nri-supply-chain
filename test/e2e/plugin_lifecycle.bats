@@ -59,6 +59,7 @@ teardown_file() {
 	write_plugin_config "warn"
 	"$BINARY" \
 		--config "$PLUGIN_CONFIG" \
+		--nri-socket "$NRI_SOCKET" \
 		--log-level debug \
 		>"$PLUGIN_LOG" 2>&1 &
 	echo $! >"$PLUGIN_PID_FILE"
@@ -85,6 +86,7 @@ teardown_file() {
 	LOG_OFFSET=0
 	"$BINARY" \
 		--config "$PLUGIN_CONFIG" \
+		--nri-socket "$NRI_SOCKET" \
 		--log-level debug \
 		--plugin-name "custom-chain" \
 		--plugin-idx "20" \
