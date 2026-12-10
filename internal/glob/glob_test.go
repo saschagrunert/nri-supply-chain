@@ -287,6 +287,30 @@ func TestMatchEdgeCases(t *testing.T) {
 			wantMatch: true,
 		},
 		{
+			name:      "literal bracket and colon class before a colon class",
+			pattern:   "[[:][:]",
+			text:      "[:",
+			wantMatch: true,
+		},
+		{
+			name:      "negated class with a bracket and colon before a colon class",
+			pattern:   "[![:][:]",
+			text:      "x:",
+			wantMatch: true,
+		},
+		{
+			name:      "escaped colon after a bracket before a colon class",
+			pattern:   `[[\:][:]`,
+			text:      "[:",
+			wantMatch: true,
+		},
+		{
+			name:      "named class syntax after a class is literal",
+			pattern:   "[[:]x[:]",
+			text:      ":x:",
+			wantMatch: true,
+		},
+		{
 			name:      "negated character class",
 			pattern:   "[^abc].txt",
 			text:      "x.txt",
@@ -382,6 +406,7 @@ func TestValidate(t *testing.T) {
 		{pattern: "[!-+]"},
 		{pattern: "[z-a]", wantErr: true},
 		{pattern: "[[:alpha:]]", wantErr: true},
+		{pattern: "[[:][:]"},
 		{pattern: "ghcr.io/[a-z]/[z-a]", wantErr: true},
 	}
 

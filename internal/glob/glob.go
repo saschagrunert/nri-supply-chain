@@ -209,6 +209,32 @@ func escapeCharClass(runes []rune) string {
 
 	builder.WriteRune(runes[len(runes)-1])
 
+	return quoteOpenNamedClasses(builder.String())
+}
+
+// quoteOpenNamedClasses escapes each literal '[' followed by ':' in class
+// that has no ":]" after it in class. Go's regexp parser looks for the ":]"
+// of a "[:name:]" class beyond the end of the enclosing class, so the class
+// would otherwise compile on its own but fail when followed by a ":]"
+// elsewhere in the pattern (e.g. "[[:][:]"). A '[' is a literal in a class
+// either way, so the escape never changes what the class matches.
+func quoteOpenNamedClasses(class string) string {
+	var builder strings.Builder
+
+	for idx := 0; idx < len(class); idx++ {
+		switch {
+		case class[idx] == '\\' && idx+1 < len(class):
+			builder.WriteString(class[idx : idx+2])
+
+			idx++
+		case idx > 0 && class[idx] == '[' && strings.HasPrefix(class[idx+1:], ":") &&
+			!strings.Contains(class[idx+2:], ":]"):
+			builder.WriteString(`\[`)
+		default:
+			builder.WriteByte(class[idx])
+		}
+	}
+
 	return builder.String()
 }
 
