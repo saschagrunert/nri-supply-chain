@@ -20,7 +20,6 @@ package oci
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -240,6 +239,9 @@ func (s *Store) Tag(ctx context.Context, desc ocispec.Descriptor, reference stri
 	if err := validateReference(reference); err != nil {
 		return err
 	}
+	if isMismatchedDigest(reference, desc) {
+		return fmt.Errorf("%w: reference %q is a digest that does not match %s", errdef.ErrInvalidReference, reference, desc.Digest)
+	}
 
 	exists, err := s.storage.Exists(ctx, desc)
 	if err != nil {
@@ -283,21 +285,7 @@ func (s *Store) Resolve(ctx context.Context, reference string) (ocispec.Descript
 		return ocispec.Descriptor{}, errdef.ErrMissingReference
 	}
 
-	// attempt resolving manifest
-	desc, err := s.tagResolver.Resolve(ctx, reference)
-	if err != nil {
-		if errors.Is(err, errdef.ErrNotFound) {
-			// attempt resolving blob
-			return resolveBlob(os.DirFS(s.root), reference)
-		}
-		return ocispec.Descriptor{}, err
-	}
-
-	if reference == desc.Digest.String() {
-		return descriptor.Plain(desc), nil
-	}
-
-	return desc, nil
+	return resolveReference(ctx, s.tagResolver, os.DirFS(s.root), reference)
 }
 
 // Untag disassociates a reference string from its descriptor.
@@ -506,6 +494,9 @@ func (s *Store) GC(ctx context.Context) error {
 			if err := isContextDone(ctx); err != nil {
 				return err
 			}
+			if digestEntry.IsDir() {
+				continue
+			}
 			dgst := digestEntry.Name()
 			blobDigest := digest.NewDigestFromEncoded(digest.Algorithm(alg), dgst)
 			if err := blobDigest.Validate(); err != nil {
@@ -514,9 +505,9 @@ func (s *Store) GC(ctx context.Context) error {
 			}
 			if !reachableNodes.Contains(blobDigest) {
 				// remove the blob from storage if it does not exist in Store
-				err = os.Remove(path.Join(algPath, dgst))
-				if err != nil {
-					return err
+				blobPath := path.Join(algPath, dgst)
+				if err := os.Remove(blobPath); err != nil {
+					return fmt.Errorf("unable to remove %s: %w", blobPath, err)
 				}
 			}
 		}
@@ -558,14 +549,14 @@ func (s *Store) gcIndex(ctx context.Context) error {
 		// check if the referrers manifest can traverse to the existing graph
 		subject := &desc
 		for {
-			subject, err := manifestutil.Subject(ctx, s.storage, *subject)
+			next, err := manifestutil.Subject(ctx, s.storage, *subject)
 			if err != nil {
 				return err
 			}
-			if subject == nil {
+			if next == nil {
 				break
 			}
-			if graph.Exists(*subject) {
+			if graph.Exists(*next) {
 				if err := tagResolver.Tag(ctx, deleteAnnotationRefName(desc), desc.Digest.String()); err != nil {
 					return err
 				}
@@ -575,6 +566,7 @@ func (s *Store) gcIndex(ctx context.Context) error {
 				}
 				break
 			}
+			subject = next
 		}
 	}
 	s.tagResolver = tagResolver

@@ -513,6 +513,7 @@ const (
 	ScanStatusFindingsUnavailable    ScanStatus = "FINDINGS_UNAVAILABLE"
 	ScanStatusLimitExceeded          ScanStatus = "LIMIT_EXCEEDED"
 	ScanStatusImageArchived          ScanStatus = "IMAGE_ARCHIVED"
+	ScanStatusImageSizeExceeded      ScanStatus = "IMAGE_SIZE_EXCEEDED"
 )
 
 // Values returns all known values for ScanStatus. Note that this can be expanded
@@ -531,6 +532,7 @@ func (ScanStatus) Values() []ScanStatus {
 		"FINDINGS_UNAVAILABLE",
 		"LIMIT_EXCEEDED",
 		"IMAGE_ARCHIVED",
+		"IMAGE_SIZE_EXCEEDED",
 	}
 }
 
@@ -637,6 +639,7 @@ type UpstreamRegistry string
 const (
 	UpstreamRegistryEcr                     UpstreamRegistry = "ecr"
 	UpstreamRegistryEcrPublic               UpstreamRegistry = "ecr-public"
+	UpstreamRegistryEcrPublicPremium        UpstreamRegistry = "ecr-public-premium"
 	UpstreamRegistryQuay                    UpstreamRegistry = "quay"
 	UpstreamRegistryK8s                     UpstreamRegistry = "k8s"
 	UpstreamRegistryDockerHub               UpstreamRegistry = "docker-hub"
@@ -654,6 +657,7 @@ func (UpstreamRegistry) Values() []UpstreamRegistry {
 	return []UpstreamRegistry{
 		"ecr",
 		"ecr-public",
+		"ecr-public-premium",
 		"quay",
 		"k8s",
 		"docker-hub",

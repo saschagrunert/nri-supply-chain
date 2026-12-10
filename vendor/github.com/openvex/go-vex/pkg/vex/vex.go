@@ -7,13 +7,14 @@ package vex
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,11 +55,17 @@ const (
 // documents and nodes. It is set to the OpenVEX public namespace by default.
 var DefaultNamespace = PublicNamespace
 
-// The VEX type represents a VEX document and all of its contained information.
-type VEX struct {
+// Document represents a VEX document and all of its contained information.
+type Document struct {
 	Metadata
 	Statements []Statement `json:"statements"`
 }
+
+// VEX is an alias of [Document], kept for backwards compatibility with code
+// written before the type was renamed. New code should use Document.
+//
+// See https://github.com/openvex/go-vex/issues/8
+type VEX = Document
 
 // The Metadata type represents the metadata associated with a VEX document.
 type Metadata struct {
@@ -78,7 +85,9 @@ type Metadata struct {
 	// AuthorRole describes the role of the document Author.
 	AuthorRole string `json:"role,omitempty"`
 
-	// Timestamp defines the time at which the document was issued.
+	// Timestamp defines the time at which the document was issued. The
+	// specification requires it: a document without one is written with
+	// UnsetTimestamp in its place, see MarshalJSON.
 	Timestamp *time.Time `json:"timestamp"`
 
 	// LastUpdated marks the time when the document had its last update. When the
@@ -95,12 +104,15 @@ type Metadata struct {
 	// the document or statement generation.
 	Tooling string `json:"tooling,omitempty"`
 
-	// Supplier is an optional field.
-	Supplier string `json:"supplier,omitempty"`
+	// Supplier is retained for source compatibility.
+	//
+	// Deprecated: OpenVEX no longer defines a document-level supplier. This field
+	// is ignored when encoding and decoding JSON.
+	Supplier string `json:"-"`
 }
 
 // New returns a new, initialized VEX document.
-func New() VEX {
+func New() Document {
 	now := time.Now()
 	t, err := DateFromEnv()
 	if err != nil {
@@ -109,7 +121,7 @@ func New() VEX {
 	if t != nil {
 		now = *t
 	}
-	return VEX{
+	return Document{
 		Metadata: Metadata{
 			Context:    ContextLocator(),
 			Author:     DefaultAuthor,
@@ -122,7 +134,8 @@ func New() VEX {
 }
 
 // ToJSON serializes the VEX document to JSON and writes it to the passed writer.
-func (vexDoc *VEX) ToJSON(w io.Writer) error {
+// A document with no timestamp is written with UnsetTimestamp, see MarshalJSON.
+func (vexDoc *Document) ToJSON(w io.Writer) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
@@ -133,12 +146,30 @@ func (vexDoc *VEX) ToJSON(w io.Writer) error {
 	return nil
 }
 
+// UnsetTimestamp is the timestamp written to documents that have none: the
+// origin of Unix time, 1970-01-01T00:00:00Z.
+//
+// The specification requires documents to have a timestamp. Writing a fixed
+// date keeps the output valid and the same on every run, which the current
+// time would not. As the earliest date in use, the statements of a document
+// carrying it lose to those of any dated document when the latest statement
+// is looked for, as befits data of unknown date.
+//
+// This is a pilot. A later release may refuse to write a document without a
+// timestamp, set one in the documents you write.
+var UnsetTimestamp = time.Unix(0, 0).UTC()
+
 // MarshalJSON the document object overrides its marshaling function to normalize
 // the timezones in all dates to Zulu.
-func (vexDoc *VEX) MarshalJSON() ([]byte, error) {
-	type alias VEX
-	var ts, lu string
+//
+// A document with no timestamp is written with UnsetTimestamp, as documents
+// are required to have one. The document itself is not modified. When read
+// back, such a document has UnsetTimestamp as its timestamp.
+func (vexDoc *Document) MarshalJSON() ([]byte, error) {
+	type alias Document
+	var lu string
 
+	ts := UnsetTimestamp.Format(time.RFC3339)
 	if vexDoc.Timestamp != nil {
 		ts = vexDoc.Timestamp.UTC().Format(time.RFC3339)
 	}
@@ -160,7 +191,7 @@ func (vexDoc *VEX) MarshalJSON() ([]byte, error) {
 // EffectiveStatement returns the latest VEX statement for a given product and
 // vulnerability, that is the statement that contains the latest data about
 // impact to a given product.
-func (vexDoc *VEX) EffectiveStatement(product, vulnID string) (s *Statement) {
+func (vexDoc *Document) EffectiveStatement(product, vulnID string) (s *Statement) {
 	statements := vexDoc.Statements
 	var t time.Time
 	if vexDoc.Timestamp != nil {
@@ -169,18 +200,39 @@ func (vexDoc *VEX) EffectiveStatement(product, vulnID string) (s *Statement) {
 
 	SortStatements(statements, t)
 
-	for i := len(statements) - 1; i >= 0; i-- {
-		if statements[i].Matches(vulnID, product, nil) {
-			return &statements[i]
+	// SortStatements orders by vulnerability name before timestamp, so the last
+	// matching statement is the one with the highest name, not the newest one.
+	// Aliases mean a single query legitimately matches statements filed under
+	// more than one name, so compare the timestamps of the matches instead.
+	var (
+		newest     *Statement
+		newestTime time.Time
+	)
+
+	for i := range statements {
+		if !statements[i].Matches(vulnID, product, nil) {
+			continue
+		}
+
+		stmtTime := t
+		if statements[i].Timestamp != nil && !statements[i].Timestamp.IsZero() {
+			stmtTime = *statements[i].Timestamp
+		}
+
+		// Not Before, so that the sort order still decides ties.
+		if newest == nil || !stmtTime.Before(newestTime) {
+			newest = &statements[i]
+			newestTime = stmtTime
 		}
 	}
-	return nil
+
+	return newest
 }
 
 // StatementFromID returns a statement for a given vulnerability if there is one.
 //
 // Deprecated: vex.StatementFromID is deprecated and will be removed in an upcoming version
-func (vexDoc *VEX) StatementFromID(id string) *Statement {
+func (vexDoc *Document) StatementFromID(id string) *Statement {
 	slog.Warn("vex.StatementFromID is deprecated and will be removed in an upcoming version")
 	for i := range vexDoc.Statements {
 		if string(vexDoc.Statements[i].Vulnerability.Name) == id && len(vexDoc.Statements[i].Products) > 0 {
@@ -193,7 +245,7 @@ func (vexDoc *VEX) StatementFromID(id string) *Statement {
 // Matches returns the latest VEX statement for a given product and
 // vulnerability. That is, the statement that contains the latest data with
 // impact data of a vulnerability on a given product.
-func (vexDoc *VEX) Matches(vulnID, product string, subcomponents []string) []Statement {
+func (vexDoc *Document) Matches(vulnID, product string, subcomponents []string) []Statement {
 	statements := vexDoc.Statements
 	var t time.Time
 	if vexDoc.Timestamp != nil {
@@ -216,91 +268,148 @@ func (vexDoc *VEX) Matches(vulnID, product string, subcomponents []string) []Sta
 // expressed in it. This hash should be constant as long as the impact
 // statements are not modified. Changes in extra information and metadata
 // will not alter the hash.
-func (vexDoc *VEX) CanonicalHash() (string, error) {
+//
+// Note that CanonicalHash sorts the document's statements in place.
+func (vexDoc *Document) CanonicalHash() (string, error) {
 	// Here's the algo:
 
 	if vexDoc.Timestamp == nil {
 		return "", errors.New("document timestamp is required to compute canonical hash")
 	}
+	docUnix := strconv.FormatInt(vexDoc.Timestamp.Unix(), 10)
+
+	// The canonicalization string is accumulated in a single builder so the
+	// cost stays linear in the size of the document. Only the per-product
+	// fragments are materialized as strings because they need to be sorted.
+	var cs strings.Builder
 
 	// 1. Start with the document date. In unixtime to avoid format variance.
-	cString := fmt.Sprintf("%d", vexDoc.Timestamp.Unix())
+	cs.WriteString(docUnix)
 
 	// 2. Document version
-	cString += fmt.Sprintf(":%d", vexDoc.Version)
+	cs.WriteString(":")
+	cs.WriteString(strconv.Itoa(vexDoc.Version))
 
 	// 3. Author identity
-	cString += fmt.Sprintf(":%s", vexDoc.Author)
+	cs.WriteString(":")
+	cs.WriteString(vexDoc.Author)
 
 	// 4. Sort the statements
 	stmts := vexDoc.Statements
 	SortStatements(stmts, *vexDoc.Timestamp)
 
 	// 5. Now add the data from each statement
-	//nolint:gocritic
-	for _, s := range stmts {
+	var prod, sub strings.Builder
+	var prods, subs []string
+	for i := range stmts {
+		s := &stmts[i]
 		// 5a. Vulnerability
-		cString += cstringFromVulnerability(s.Vulnerability)
+		writeVulnerabilityCString(&cs, &s.Vulnerability)
 		// 5b. Status + Justification
-		cString += fmt.Sprintf(":%s:%s", s.Status, s.Justification)
+		cs.WriteString(":")
+		cs.WriteString(string(s.Status))
+		cs.WriteString(":")
+		cs.WriteString(string(s.Justification))
 		// 5c. Statement time, in unixtime. If it exists, if not the doc's
+		cs.WriteString(":")
 		if s.Timestamp != nil {
-			cString += fmt.Sprintf(":%d", s.Timestamp.Unix())
+			cs.WriteString(strconv.FormatInt(s.Timestamp.Unix(), 10))
 		} else {
-			cString += fmt.Sprintf(":%d", vexDoc.Timestamp.Unix())
+			cs.WriteString(docUnix)
 		}
 		// 5d. Sorted product strings
-		prods := []string{}
-		for _, p := range s.Products {
-			prodString := cstringFromComponent(p.Component)
-			if len(p.Subcomponents) > 0 {
-				for _, sc := range p.Subcomponents {
-					prodString += cstringFromComponent(sc.Component)
-				}
+		prods = prods[:0]
+		for j := range s.Products {
+			p := &s.Products[j]
+			prod.Reset()
+			writeComponentCString(&prod, &p.Component)
+			// A product's subcomponents name the parts of it the statement
+			// is about, so the list is a set and its fragments are sorted
+			// for the same reason the product fragments are: writing the
+			// same subcomponents in another order says the same thing and
+			// has to hash the same.
+			subs = subs[:0]
+			for k := range p.Subcomponents {
+				sub.Reset()
+				writeComponentCString(&sub, &p.Subcomponents[k].Component)
+				subs = append(subs, sub.String())
 			}
-			prods = append(prods, prodString)
+			slices.Sort(subs)
+			for _, scs := range subs {
+				prod.WriteString(scs)
+			}
+			prods = append(prods, prod.String())
 		}
-		sort.Strings(prods)
-		cString += strings.Join(prods, ":")
+		slices.Sort(prods)
+		for j, ps := range prods {
+			if j > 0 {
+				cs.WriteString(":")
+			}
+			cs.WriteString(ps)
+		}
 	}
 
 	// 6. Hash the string in sha256 and return
-	h := sha256.New()
-	if _, err := h.Write([]byte(cString)); err != nil {
-		return "", fmt.Errorf("hashing canonicalization string: %w", err)
-	}
-	return fmt.Sprintf("%x", h.Sum(nil)), nil
+	sum := sha256.Sum256([]byte(cs.String()))
+	return hex.EncodeToString(sum[:]), nil
 }
 
-// cstringFromComponent returns a string concatenating the data of a component
+// writeComponentCString writes a string concatenating the data of a component
 // this internal function is meant to generate a predicatable string to generate
 // the document's CanonicalHash
-func cstringFromComponent(c Component) string {
-	s := fmt.Sprintf(":%s", c.ID)
+func writeComponentCString(w *strings.Builder, c *Component) {
+	w.WriteString(":")
+	w.WriteString(c.ID)
 
-	for algo, val := range c.Hashes {
-		s += fmt.Sprintf(":%s@%s", algo, val)
+	// Map iteration order is not defined, so both maps are walked in sorted
+	// key order. Without this the same component produces a different string
+	// on every run as soon as it carries more than one hash or identifier.
+	algos := make([]Algorithm, 0, len(c.Hashes))
+	for algo := range c.Hashes {
+		algos = append(algos, algo)
+	}
+	slices.Sort(algos)
+	for _, algo := range algos {
+		w.WriteString(":")
+		w.WriteString(string(algo))
+		w.WriteString("@")
+		w.WriteString(string(c.Hashes[algo]))
 	}
 
-	for t, id := range c.Identifiers {
-		s += fmt.Sprintf(":%s@%s", t, id)
+	idTypes := make([]IdentifierType, 0, len(c.Identifiers))
+	for t := range c.Identifiers {
+		idTypes = append(idTypes, t)
 	}
-
-	return s
+	slices.Sort(idTypes)
+	for _, t := range idTypes {
+		w.WriteString(":")
+		w.WriteString(string(t))
+		w.WriteString("@")
+		w.WriteString(c.Identifiers[t])
+	}
 }
 
-// cstringFromVulnerability returns a string concatenating the vulnerability
+// writeVulnerabilityCString writes a string concatenating the vulnerability
 // elements into a reproducible string that can be used to hash or index the
 // vulnerability data or the statement.
-func cstringFromVulnerability(v Vulnerability) string {
-	cString := fmt.Sprintf(":%s:%s", v.ID, v.Name)
-	list := make([]string, 0, len(v.Aliases))
+func writeVulnerabilityCString(w *strings.Builder, v *Vulnerability) {
+	w.WriteString(":")
+	w.WriteString(v.ID)
+	w.WriteString(":")
+	w.WriteString(string(v.Name))
+	w.WriteString(":")
+
+	aliases := make([]string, 0, len(v.Aliases))
 	for i := range v.Aliases {
-		list = append(list, string(v.Aliases[i]))
+		aliases = append(aliases, string(v.Aliases[i]))
 	}
-	sort.Strings(list)
-	cString += fmt.Sprintf(":%s", strings.Join(list, ":"))
-	return cString
+	slices.Sort(aliases)
+	for i, a := range aliases {
+		if i > 0 {
+			w.WriteString(":")
+		}
+		w.WriteString(a)
+	}
 }
 
 // GenerateCanonicalID generates an ID for the document. The ID will be
@@ -308,7 +417,7 @@ func cstringFromVulnerability(v Vulnerability) string {
 // with the same impact statements will always get the same ID.
 // Trying to generate the id of a doc with an existing ID will
 // not do anything.
-func (vexDoc *VEX) GenerateCanonicalID() (string, error) {
+func (vexDoc *Document) GenerateCanonicalID() (string, error) {
 	if vexDoc.ID != "" {
 		return vexDoc.ID, nil
 	}
@@ -408,7 +517,7 @@ func PurlMatches(purl1, purl2 string) bool {
 // StatementsByVulnerability returns a list of statements that apply to a
 // vulnerability ID. These are guaranteed to be ordered according to the VEX
 // history.
-func (vexDoc *VEX) StatementsByVulnerability(id string) []Statement {
+func (vexDoc *Document) StatementsByVulnerability(id string) []Statement {
 	ret := []Statement{}
 	for i := range vexDoc.Statements {
 		if vexDoc.Statements[i].Vulnerability.Matches(id) {
@@ -425,7 +534,7 @@ func (vexDoc *VEX) StatementsByVulnerability(id string) []Statement {
 
 // ExtractStatements extracts the statements from the document with the dates
 // inherited from the encapsuling doc to make them stand alone.
-func (vexDoc *VEX) ExtractStatements() []*Statement {
+func (vexDoc *Document) ExtractStatements() []*Statement {
 	ret := make([]*Statement, 0, len(vexDoc.Statements))
 
 	// Cycle the VEX statements, copy each and complete the dates

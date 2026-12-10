@@ -155,9 +155,13 @@ func TestFetchGUACDataSuccessRecordsBreaker(t *testing.T) {
 
 	srv := newTestGUACServer(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+
+		err := json.NewEncoder(w).Encode(map[string]any{
 			"vulnerabilities": []any{},
 		})
+		if err != nil {
+			t.Errorf("encode: %v", err)
+		}
 	})
 	defer srv.Close()
 
@@ -258,9 +262,13 @@ func TestTimedFetchGUACDataRecordsMetrics(t *testing.T) {
 
 	srv := newTestGUACServer(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+
+		err := json.NewEncoder(w).Encode(map[string]any{
 			"vulnerabilities": []any{},
 		})
+		if err != nil {
+			t.Errorf("encode: %v", err)
+		}
 	})
 	defer srv.Close()
 
