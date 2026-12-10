@@ -32,6 +32,7 @@ func FuzzGlobToRegex(f *testing.F) {
 	f.Add("")
 	f.Add("[a-z]")
 	f.Add("test[")
+	f.Add("[[:][:]")
 
 	f.Fuzz(func(t *testing.T, pattern string) {
 		result := glob.ToRegex(pattern)
