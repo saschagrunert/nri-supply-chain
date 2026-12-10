@@ -15,7 +15,10 @@ PLUGIN_LOG="${BATS_FILE_TMPDIR}/plugin.log"
 PLUGIN_CONFIG="${BATS_FILE_TMPDIR}/config.toml"
 POLICY_DIR="${BATS_FILE_TMPDIR}/policies"
 KUBECONFIG="${KUBERNIX_ROOT}/kubeconfig/admin.kubeconfig"
-NRI_SOCKET="/var/run/nri/nri.sock"
+# kubernix names the single node after the lowercase hostname and, with
+# --nri, places the NRI socket in the directory of the node.
+KUBERNIX_NODE_DIR="${KUBERNIX_ROOT}/${CRI_RUNTIME}/$(uname -n | tr '[:upper:]' '[:lower:]')"
+NRI_SOCKET="${KUBERNIX_NODE_DIR}/nri.sock"
 CRIO_REGISTRIES_CONF="${BATS_FILE_TMPDIR}/crio-registries.conf"
 
 export KUBECONFIG
@@ -48,25 +51,15 @@ stop_process_from_pidfile() {
 	fi
 }
 
-# kubernix disables NRI in both CRI runtimes and ignores their host
-# configuration, so the tests enable NRI on its default socket themselves.
-# containerd terminates on SIGHUP and kubernix starts it right after
-# writing its config, so a wrapper from a Nix overlay patches the config
-# instead. Its registry config_path already points to certs.d.
+# kubernix ignores the host configuration of both CRI runtimes. The
+# registry config_path of containerd already points to certs.d, CRI-O gets
+# the registries drop-in of the node.
 start_kubernix() {
-	local args=()
-
-	if is_containerd; then
-		args+=(--overlay "${BATS_TEST_DIRNAME}/containerd-nri.nix")
-	else
-		_write_crio_dropins
+	if ! is_containerd; then
+		_write_crio_registries_dropin
 	fi
 
-	# The socket path is shared with the host, so remove a stale socket
-	# of a killed runtime, which would pass wait_for_nri_socket.
-	rm -f "$NRI_SOCKET"
-
-	"$KUBERNIX" --no-shell --cri-runtime "$CRI_RUNTIME" "${args[@]}" "$@" --root "$KUBERNIX_ROOT" &
+	"$KUBERNIX" --no-shell --nri --cri-runtime "$CRI_RUNTIME" "$@" --root "$KUBERNIX_ROOT" &
 	echo $! >"${BATS_FILE_TMPDIR}/kubernix.pid"
 }
 
@@ -244,22 +237,12 @@ wait_for_service_account() {
 	return 1
 }
 
-# CRI-O only reads the drop-in directory of the node in the run directory,
-# where kubernix names the single node after the lowercase hostname. The
-# NRI drop-in has to sort after the crio.conf of kubernix to override it.
-_write_crio_dropins() {
-	local node_dir
-	node_dir="${KUBERNIX_ROOT}/crio/$(uname -n | tr '[:upper:]' '[:lower:]')"
-	mkdir -p "${node_dir}/crio.conf.d" "${node_dir}/registries.conf.d"
-
-	cat >"${node_dir}/crio.conf.d/zz-nri.conf" <<-EOF
-		[crio.nri]
-		enable_nri = true
-		nri_plugin_dir = ""
-	EOF
-
+# CRI-O only reads the registries drop-in directory of the node in the run
+# directory.
+_write_crio_registries_dropin() {
 	if [[ -f "$CRIO_REGISTRIES_CONF" ]]; then
-		cp "$CRIO_REGISTRIES_CONF" "${node_dir}/registries.conf.d/"
+		mkdir -p "${KUBERNIX_NODE_DIR}/registries.conf.d"
+		cp "$CRIO_REGISTRIES_CONF" "${KUBERNIX_NODE_DIR}/registries.conf.d/"
 	fi
 }
 
@@ -294,6 +277,7 @@ start_plugin() {
 	LOG_OFFSET=0
 	"$BINARY" \
 		--config "$PLUGIN_CONFIG" \
+		--nri-socket "$NRI_SOCKET" \
 		--log-level debug \
 		>"$PLUGIN_LOG" 2>&1 &
 	echo $! >"$PLUGIN_PID_FILE"
@@ -684,6 +668,10 @@ write_cyclonedx_vex_predicate() {
 DAEMONSET_MANIFEST="${BATS_FILE_TMPDIR}/daemonset.yaml"
 DAEMONSET_NS="nri-supply-chain"
 METRICS_PORTFORWARD_PID_FILE="${BATS_FILE_TMPDIR}/metrics-portforward.pid"
+# The DaemonSet mounts this directory instead of /var/run/nri. It only
+# holds a bind mount of the NRI socket, since the node directory of
+# kubernix also holds the container storage of the runtime.
+NRI_SOCKET_HOST_DIR="${BATS_FILE_TMPDIR}/nri"
 # The DaemonSet uses the host network and serves its probes on 9091, so the
 # local port-forward must use a port the plugin does not bind on the node.
 DAEMONSET_METRICS_PORT=19090
@@ -710,8 +698,20 @@ build_daemonset_image() {
 	rm -rf "$layer_dir" "$layer_tar"
 }
 
+# expose_nri_socket bind mounts the NRI socket of the node into
+# NRI_SOCKET_HOST_DIR. stop_kubernix unmounts it again.
+expose_nri_socket() {
+	local target="${NRI_SOCKET_HOST_DIR}/nri.sock"
+	mkdir -p "$NRI_SOCKET_HOST_DIR"
+	if ! mountpoint -q "$target"; then
+		touch "$target"
+		mount --bind "$NRI_SOCKET" "$target"
+	fi
+}
+
 # deploy_daemonset applies the shipped raw DaemonSet manifest. Only
-# test-specific settings are changed: the image reference and debug logging.
+# test-specific settings are changed: the image reference, the NRI socket
+# directory and debug logging.
 # The security context, host networking, and default policy (which excludes
 # registry.k8s.io system images) are deployed as shipped, so e2e covers what
 # users install.
@@ -724,6 +724,10 @@ deploy_daemonset() {
 	sed -i "s|ghcr.io/saschagrunert/nri-supply-chain:[^ ]*|${image_ref}|g" "$DAEMONSET_MANIFEST"
 	grep -qF "image: ${image_ref}" "$DAEMONSET_MANIFEST"
 
+	expose_nri_socket
+	sed -i "s|path: /var/run/nri$|path: ${NRI_SOCKET_HOST_DIR}|" "$DAEMONSET_MANIFEST"
+	grep -qF "path: ${NRI_SOCKET_HOST_DIR}" "$DAEMONSET_MANIFEST"
+
 	# Enable debug logging for easier CI diagnosis.
 	sed -i '/- \/etc\/nri-supply-chain\/config\/config.toml$/a\            - --log-level\n            - debug' "$DAEMONSET_MANIFEST"
 
@@ -731,15 +735,19 @@ deploy_daemonset() {
 }
 
 # deploy_helm_chart renders the Helm chart with its default values and
-# applies it. Only the image reference and the log level are overridden.
+# applies it. Only the image reference, the NRI socket directory and the
+# log level are overridden.
 deploy_helm_chart() {
 	local image_ref="$1"
+
+	expose_nri_socket
 
 	"$HELM" template nri-supply-chain deploy/helm/nri-supply-chain \
 		--namespace "$DAEMONSET_NS" \
 		--set namespace.create=true \
 		--set image.repository="${image_ref%:*}" \
 		--set image.tag="${image_ref##*:}" \
+		--set nriSocket.hostPath="$NRI_SOCKET_HOST_DIR" \
 		--set config.logLevel=debug \
 		>"$DAEMONSET_MANIFEST"
 
